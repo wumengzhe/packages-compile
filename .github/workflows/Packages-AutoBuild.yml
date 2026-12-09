@@ -56,9 +56,9 @@ jobs:
         echo "UPLOAD_FIRMWARE_TO_COWTRANSFER=${UPLOAD_FIRMWARE_TO_COWTRANSFER}" >> $GITHUB_ENV
         echo "UPLOAD_FIRMWARE_TO_WETRANSFER=${UPLOAD_FIRMWARE_TO_WETRANSFER}" >> $GITHUB_ENV
         if [[ "${{matrix.target}}" == arm_* ]]; then
-        echo "REPO_TOKEN=${{ secrets.TOKEN_KKKIDDING }}" >> $GITHUB_ENV
+        echo "REPO_TOKEN=${{ github.token }}" >> $GITHUB_ENV
         else
-        echo "REPO_TOKEN=${{ secrets.TOKEN_KKKKIDDIN }}" >> $GITHUB_ENV
+        echo "REPO_TOKEN=${{ github.token }}" >> $GITHUB_ENV
         fi
         sed -i "1a REPO_TOKEN=${{ env.REPO_TOKEN }}" ${{ github.workspace }}/devices/common/custom.sh
 
@@ -188,7 +188,7 @@ jobs:
 
     - name: Clone source code
       env:
-        TOKEN_PRIMARY: ${{ secrets.TOKEN_KIDDIN9 }}
+        TOKEN_PRIMARY: ${{ github.token }}
         TOKEN_FALLBACK: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
         CACHE_HIT: ${{ steps.sdk-cache.outputs.cache-hit }}
@@ -460,12 +460,12 @@ jobs:
 
           REPO_TOKEN="${{ env.REPO_TOKEN }}"
           clone_ok=false
-          for token in "${{ secrets.TOKEN_KIDDIN9 }}" "$REPO_TOKEN" "${{ secrets.TEMPGITHUBK }}" ""; do
+          for token in "${{ github.token }}" "$REPO_TOKEN" ""; do
             rm -rf /tmp/op-packages.git
             if [ -n "$token" ]; then
-              repo_url="https://oauth2:${token}@github.com/kiddin9/op-packages.git"
+              repo_url="https://oauth2:${token}@github.com/wumengzhe/op-packages.git"
             else
-              repo_url="https://github.com/kiddin9/op-packages.git"
+              repo_url="https://github.com/wumengzhe/op-packages.git"
             fi
             if GIT_TERMINAL_PROMPT=0 git clone --bare --filter=tree:0 --single-branch "$repo_url" /tmp/op-packages.git; then
               clone_ok=true
@@ -473,7 +473,7 @@ jobs:
             fi
           done
           if [ "$clone_ok" != true ]; then
-            echo "Failed to clone kiddin9/op-packages"
+            echo "Failed to clone wumengzhe/op-packages"
             exit 1
           fi
 
@@ -543,42 +543,24 @@ jobs:
           echo "NAME=❌ ${{ env.date2 }} ${{matrix.target}} ❌" >> $GITHUB_ENV
         fi
 
-    - name: deploy files to server
-      uses: kiddin9/ssh-deploy@main
-      if: env.SSH_PRIVATE_KEY && ! contains(github.event.action, 'noser')
-      with:
-        SSH_PRIVATE_KEY: ${{ env.SSH_PRIVATE_KEY }}
-        ARGS: "-avr --timeout=600"
-        SSH_CMD_ARGS: "-o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=no"
-        SOURCE: "openwrt/bin/packages/*/kiddin9/"
-        REMOTE_HOST: ${{ secrets.SERVER_HOST }}
-        REMOTE_USER: ${{ secrets.SERVER_USERNAME }}
-        REMOTE_PORT: ${{ secrets.SERVER_PORT }}
-        TARGET: "/www/wwwroot/dl.openwrt.ai/releases/25.12/packages/${{matrix.target}}/kiddin9/"
-        SCRIPT_AFTER: |
-          bash opkg ${{matrix.target}} &
-
-    - name: Create release
-      id: create_release
-      if: env.REPO_TOKEN && env.UPLOAD_FIRMWARE_FOR_RELEASE == 'true'
-      continue-on-error: true
+    - name: Rebuild opkg index
+      id: reindex
       run: |
-        echo -e "墙内加速下载 🚀:\n" >> release.txt
-        echo -e "https://dl.openwrt.ai/latest/packages/${{matrix.target}}/ ☁\n" >> release.txt
-
-    - name: Upload packages for release
-      uses: softprops/action-gh-release@master
-      continue-on-error: true
-      if: env.REPO_TOKEN && env.UPLOAD_FIRMWARE_FOR_RELEASE == 'true'
-      env:
-        GITHUB_TOKEN: ${{ secrets.TOKEN_KIDDIN9 }}
-      with:
-        files: |
-          openwrt/error*.log
-          ${{ env.PACKAGES }}
-        name: ${{ env.NAME }}
-        tag_name: ${{ env.date }}_${{matrix.target}}
-        body_path: release.txt
+        set -euo pipefail
+        PKGDIR="$(echo openwrt/bin/packages/*/kiddin9)"
+        echo "PKGDIR=$PKGDIR"
+        COUNT="$(find "$PKGDIR" -maxdepth 1 -name '*.ipk' | wc -l)"
+        echo "ipk_count=$COUNT"
+        if [[ "$COUNT" -lt 1 ]]; then
+          echo "::error::No ipk produced, aborting instead of publishing an empty feed"
+          exit 1
+        fi
+        python3 "${{ github.workspace }}/gen_index.py" "$PKGDIR" "$PKGDIR"
+        if [[ ! -s "$PKGDIR/Packages.gz" ]]; then
+          echo "::error::Packages.gz missing or empty"
+          exit 1
+        fi
+        echo "FRESH_PKGDIR=$PKGDIR" >> $GITHUB_ENV
 
     - name: Upload packages for artifact
       uses: actions/upload-artifact@main
@@ -586,4 +568,29 @@ jobs:
       if: env.UPLOAD_FIRMWARE_FOR_ARTIFACT == 'true'
       with:
         name: ${{ env.date3 }} ${{matrix.target}}
-        path: openwrt/bin/packages/*/kiddin9
+        path: ${{ env.FRESH_PKGDIR }}
+
+    - name: Create release notes
+      run: |
+        COUNT="$(find "${{ env.FRESH_PKGDIR }}" -maxdepth 1 -name '*.ipk' | wc -l)"
+        {
+          echo "自建 OWAI 包源 - ${{matrix.target}}"
+          echo ""
+          echo "- 构建时间: ${{ env.date2 }}"
+          echo "- 包数量: $COUNT"
+          echo "- SDK: ${{ env.REPO_BRANCH }} (官方 25.12-SNAPSHOT)"
+          echo "- 用法: 下载 packages-${{matrix.target}}.tar.gz，解压后把该目录作为 opkg 源"
+        } > release.txt
+
+    - name: Publish single-arch feed to fixed Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: pkg-${{matrix.target}}
+        name: pkg-${{matrix.target}} (自建包源)
+        body_path: release.txt
+        overwrite_files: true
+        files: |
+          ${{ env.FRESH_PKGDIR }}/Packages
+          ${{ env.FRESH_PKGDIR }}/Packages.gz
+          ${{ env.FRESH_PKGDIR }}/*.ipk
+          openwrt/error*.log
