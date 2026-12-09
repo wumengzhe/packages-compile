@@ -25,7 +25,7 @@ on:
         default: ''
 
 env:
-  REPO_TOKEN: ${{ secrets.TOKEN_kiddin9 }}
+  REPO_TOKEN: ${{ github.token }}
   TZ: Asia/Shanghai
 
 jobs:
@@ -38,14 +38,14 @@ jobs:
       if: contains(github.event.inputs.packages, ' cw')
       with:
         workflow_id: all
-        access_token: ${{ secrets.TOKEN_KIDDIN9 }}
+        access_token: ${{ github.token }}
         force_cancel: true
 
     - name: Manage build caches
       continue-on-error: true
       if: ${{ !contains(github.event.inputs.packages, 'nocache') }}
       run: |
-        CACHE_TOKEN="${{ secrets.TOKEN_KIDDIN9 || env.REPO_TOKEN || github.token }}"
+        CACHE_TOKEN="${{ github.token }}"
         caches_json=$(curl -fsSL \
           -H "Accept: application/vnd.github+json" \
           -H "Authorization: Bearer $CACHE_TOKEN" \
@@ -76,7 +76,7 @@ jobs:
     
     - name: Trigger matrix Update
       run: |
-        packages_actions=$(curl -H "Authorization: token ${{ env.REPO_TOKEN }}" -s "https://api.github.com/repos/kiddin9/op-packages/actions/runs")
+        packages_actions=$(curl -H "Authorization: token ${{ github.token }}" -s "https://api.github.com/repos/wumengzhe/op-packages/actions/runs")
         fpkg="$(echo "${{github.event.inputs.packages}}" | sed -e 's/\(aarch64_generic\|x86_64\|aarch64_cortex-a72\|aarch64_cortex-a76\|arm_cortex-a7\|arm_cortex-a7_neon-vfpv4\|arm_cortex-a9\|arm_cortex-a15_neon-vfpv4\|arm_cortex-a5_vfpv4\|mipsel_24kc\|mips_24kc\|aarch64_cortex-a53\|arm_xscale\|arm_cortex-a9_vfpv3-d16\|riscv64_generic\| [0-9][0-9.]*\| ssh\| noser\| cw\| nocache\| cleancache\)//g' | sed -e 's/ //g')"
         during="$(echo "${{github.event.inputs.packages}}" | grep -o -E ' [0-9][0-9.]*' | sed -e 's/ //')"
         [[ "$fpkg" && ! "$during" ]] || {
@@ -85,9 +85,9 @@ jobs:
         now=$(date -d "$(date)" +%s)
         if [[ $(expr $created_at + 180) < $now ]]; then
         echo "Trigger packages update"
-        curl -X POST https://api.github.com/repos/kiddin9/op-packages/dispatches \
+        curl -X POST https://api.github.com/repos/wumengzhe/op-packages/dispatches \
         -H "Accept: application/vnd.github.everest-preview+json" \
-        -H "Authorization: token ${{ env.REPO_TOKEN }}" \
+        -H "Authorization: token ${{ github.token }}" \
         --data '{"event_type": "update"}'
         sleep 165
         echo "sleep 165"
@@ -96,51 +96,15 @@ jobs:
           curl \
           -X POST https://api.github.com/repos/${{ github.repository }}/dispatches \
           -H "Accept: application/vnd.github.everest-preview+json" \
-          -H "Authorization: token ${{ env.REPO_TOKEN }}" \
-          -d '{"event_type": "x86_64 ${{ github.event.inputs.packages }}", "client_payload": {"target": "x86_64"}}'
-          curl \
-          -X POST https://api.github.com/repos/${{ github.repository }}/dispatches \
-          -H "Accept: application/vnd.github.everest-preview+json" \
-          -H "Authorization: token ${{ env.REPO_TOKEN }}" \
-          -d '{"event_type": "aarch64_generic ${{ github.event.inputs.packages }}", "client_payload": {"target": "aarch64_generic"}}'
-          curl \
-          -X POST https://api.github.com/repos/${{ github.repository }}/dispatches \
-          -H "Accept: application/vnd.github.everest-preview+json" \
-          -H "Authorization: token ${{ env.REPO_TOKEN }}" \
-          -d '{"event_type": "arm_cortex-a5_vfpv4 ${{ github.event.inputs.packages }}", "client_payload": {"target": "arm_cortex-a5_vfpv4"}}'
-          curl \
-          -X POST https://api.github.com/repos/${{ github.repository }}/dispatches \
-          -H "Accept: application/vnd.github.everest-preview+json" \
-          -H "Authorization: token ${{ env.REPO_TOKEN }}" \
-          -d '{"event_type": "aarch64_cortex-a72 ${{ github.event.inputs.packages }}", "client_payload": {"target": "aarch64_cortex-a72"}}'
-          curl \
-          -X POST https://api.github.com/repos/${{ github.repository }}/dispatches \
-          -H "Accept: application/vnd.github.everest-preview+json" \
-          -H "Authorization: token ${{ env.REPO_TOKEN }}" \
+          -H "Authorization: token ${{ github.token }}" \
           -d '{"event_type": "aarch64_cortex-a53 ${{ github.event.inputs.packages }}", "client_payload": {"target": "aarch64_cortex-a53"}}'
-          curl \
-          -X POST https://api.github.com/repos/${{ github.repository }}/dispatches \
-          -H "Accept: application/vnd.github.everest-preview+json" \
-          -H "Authorization: token ${{ env.REPO_TOKEN }}" \
-          -d '{"event_type": "mipsel_24kc ${{ github.event.inputs.packages }}", "client_payload": {"target": "mipsel_24kc"}}'
-          curl \
-          -X POST https://api.github.com/repos/${{ github.repository }}/dispatches \
-          -H "Accept: application/vnd.github.everest-preview+json" \
-          -H "Authorization: token ${{ env.REPO_TOKEN }}" \
-          -d '{"event_type": "arm_cortex-a7_neon-vfpv4 ${{ github.event.inputs.packages }}", "client_payload": {"target": "arm_cortex-a7_neon-vfpv4"}}'
-          curl \
-          -X POST https://api.github.com/repos/${{ github.repository }}/dispatches \
-          -H "Accept: application/vnd.github.everest-preview+json" \
-          -H "Authorization: token ${{ env.REPO_TOKEN }}" \
-          -d '{"event_type": "aarch64_cortex-a76 ${{ github.event.inputs.packages }}", "client_payload": {"target": "aarch64_cortex-a76"}}'
 
     - name: Remove old Releases
       uses: ophub/delete-releases-workflows@main
       continue-on-error: true
       with:
-        delete_releases: true
-        releases_keep_latest: 50
-        delete_tags: true
+        delete_releases: false
+        delete_tags: false
         delete_workflows: true
         workflows_keep_day: 10
-        gh_token: ${{ secrets.TOKEN_KIDDIN9 }}
+        gh_token: ${{ github.token }}
