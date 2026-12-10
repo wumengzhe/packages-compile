@@ -10,6 +10,12 @@ name: Packages-AutoBuild
 
 on:
   repository_dispatch:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Target architecture'
+        required: true
+        default: 'aarch64_cortex-a53'
   # push:
   #   branches:
   #     - master
@@ -33,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: ["${{ github.event.client_payload.target }}"]
+        target: ["${{ github.event.inputs.target || github.event.client_payload.target || 'aarch64_cortex-a53' }}"]
 
     steps:
     - name: Checkout
