@@ -92,10 +92,13 @@ def parse_control(ipk_path):
         print("WARN unreadable ipk %s: %s" % (ipk_path, exc), file=sys.stderr)
         return None
     for name, data in members:
-        base = os.path.basename(name)
+        # opkg 2.0 layout packs members as "./control.tar.gz" (leading ./
+        # from tar -c .); normalize before matching.
+        norm = name[2:] if name.startswith("./") else name
+        base = os.path.basename(norm)
         if base == "control":
             raw = data.decode("utf-8", "replace")
-        elif name.startswith("control.tar"):
+        elif norm.startswith("control.tar"):
             raw = extract_control_text(data)
             if raw is None:
                 continue
