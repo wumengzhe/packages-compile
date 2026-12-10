@@ -41,37 +41,74 @@ def read_ar_members(path):
             yield name, data
 
 
+def iter_ipk_members(path):
+    """Yield (name, bytes) for each member of an ipk.
+
+    Supports both layouts:
+    - classic: outer ar archive ("!<arch>\\n") with control.tar.gz inside
+    - openwrt >= 24.x snapshot: outer tar archive (optionally compressed)
+      with control.tar.gz inside
+    """
+    with open(path, "rb") as f:
+        magic = f.read(8)
+    if magic == b"!<arch>\n":
+        yield from read_ar_members(path)
+        return
+    try:
+        tf = tarfile.open(path, mode="r:*")
+    except Exception:
+        raise ValueError("not an ar or tar archive: %s" % path)
+    with tf:
+        for m in tf.getmembers():
+            if not m.isfile():
+                continue
+            fh = tf.extractfile(m)
+            if fh is None:
+                continue
+            yield m.name, fh.read()
+
+
+def extract_control_text(member_bytes):
+    """control.tar.(gz|xz|bz2|) member bytes -> control file text, or None."""
+    try:
+        tf = tarfile.open(fileobj=io.BytesIO(member_bytes), mode="r:*")
+    except Exception:
+        return None
+    with tf:
+        for m in tf.getmembers():
+            if os.path.basename(m.name) == "control":
+                fh = tf.extractfile(m)
+                if fh is None:
+                    return None
+                return fh.read().decode("utf-8", "replace")
+    return None
+
+
 def parse_control(ipk_path):
     """Return the control dict from an ipk, or None if unreadable."""
-    for name, data in read_ar_members(ipk_path):
-        if not name.startswith("control.tar"):
+    try:
+        members = list(iter_ipk_members(ipk_path))
+    except Exception as exc:
+        print("WARN unreadable ipk %s: %s" % (ipk_path, exc), file=sys.stderr)
+        return None
+    for name, data in members:
+        base = os.path.basename(name)
+        if base == "control":
+            raw = data.decode("utf-8", "replace")
+        elif name.startswith("control.tar"):
+            raw = extract_control_text(data)
+            if raw is None:
+                continue
+        else:
             continue
-        # control.tar.gz / control.tar.xz / control.tar.zst -> try gzip/xz first
-        mode = "r:*"
-        try:
-            tf = tarfile.open(fileobj=io.BytesIO(data), mode=mode)
-        except Exception:
-            return None
-        with tf:
-            member = None
-            for m in tf.getmembers():
-                base = os.path.basename(m.name)
-                if base == "control":
-                    member = m
-                    break
-            if member is None:
-                return None
-            fh = tf.extractfile(member)
-            if fh is None:
-                return None
-            raw = fh.read().decode("utf-8", "replace")
         ctrl = {}
         for line in raw.splitlines():
             if ":" in line:
                 k, v = line.split(":", 1)
                 if k.strip() and v.strip():
                     ctrl[k.strip()] = v.strip()
-        return ctrl
+        if ctrl:
+            return ctrl
     return None
 
 
@@ -132,7 +169,11 @@ def main():
     print("indexed %d packages -> %s (%d bytes)" % (len(entries), pkg_path, len(content)))
     print("wrote %s" % gz_path)
     if skipped:
+        # A few broken third-party ipk must not kill the whole feed; the
+        # packages are simply absent from the index (opkg ignores them).
         print("WARN skipped %d unreadable ipk: %s" % (len(skipped), ", ".join(skipped[:10])))
+    if not entries:
+        print("ERROR: no package indexed, refusing to publish an empty feed", file=sys.stderr)
         sys.exit(3)
 
 
