@@ -9,7 +9,7 @@ Why not ipkg-make-index.sh: it depends on bash + sha256sum and was observed
 to truncate the index in our VM environment. This pure-python version avoids
 that and produces a deterministic, complete index.
 """
-import sys, os, io, gzip, tarfile, hashlib
+import sys, os, io, gzip, tarfile, hashlib, re
 
 FIELD_ORDER = [
     "Package", "Version", "Depends", "Provides", "Source", "Section",
@@ -115,6 +115,44 @@ def parse_control(ipk_path):
     return None
 
 
+def version_key(v):
+    """Orderable key for opkg-ish version strings ("1.2.3-r4", dates, etc.).
+
+    Tokens split on non-alphanumeric chars; numeric tokens compare as ints,
+    non-numeric as strings. Mixed-type positions are decided by the type tag,
+    so the comparison never raises.
+    """
+    return tuple(
+        (1, int(t)) if t.isdigit() else (0, t)
+        for t in re.split(r"[^0-9A-Za-z]+", v or "")
+    )
+
+
+def dedupe(entries):
+    """Keep only the newest ipk per Package name (higher Version wins).
+
+    Over time the release accumulates several ipk files of the same package
+    (daily -r bumps); an index listing all of them confuses opkg.
+    """
+    best = {}
+    dropped = []
+    for ctrl in entries:
+        name = ctrl.get("Package", "")
+        cur = best.get(name)
+        if cur is None:
+            best[name] = ctrl
+            continue
+        old_v = cur.get("Version", "")
+        new_v = ctrl.get("Version", "")
+        if version_key(new_v) > version_key(old_v):
+            dropped.append(cur.get("Filename", name))
+            best[name] = ctrl
+        else:
+            dropped.append(ctrl.get("Filename", name))
+    kept = sorted(best.values(), key=lambda c: c.get("Package", ""))
+    return kept, dropped
+
+
 def main():
     if len(sys.argv) != 3:
         print("usage: gen_index.py <pkg_dir> <out_dir>", file=sys.stderr)
@@ -145,6 +183,10 @@ def main():
         ctrl["SHA256sum"] = hashlib.sha256(blob).hexdigest()
         ctrl["MD5sum"] = hashlib.md5(blob).hexdigest()
         entries.append(ctrl)
+
+    entries, dropped = dedupe(entries)
+    if dropped:
+        print("dedupe: dropped %d stale ipk from index: %s" % (len(dropped), ", ".join(dropped[:10])))
 
     blocks = []
     for ctrl in entries:
