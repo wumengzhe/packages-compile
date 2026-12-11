@@ -41,11 +41,16 @@ jobs:
   build:
     if: github.event.repository.owner.id == github.event.sender.id || github.event.sender.id == '119362912'
     runs-on: ubuntu-latest
-    name: Build ${{matrix.target}}
+    name: Build ${{matrix.target}} [${{matrix.fragment}}]
+    outputs:
+      target: ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
         target: ["${{ github.event.inputs.target || github.event.client_payload.target || 'aarch64_cortex-a53' }}"]
+        # Letter-range shards run in parallel so a full rebuild (packages='.')
+        # fits the 6h runner limit; incremental runs just split across them.
+        fragment: ["a-f", "g-l", "m-r", "s-z"]
 
     steps:
     - name: Checkout
@@ -419,7 +424,7 @@ jobs:
         toolchain: false
         skip: false
         prefix: openwrt
-        mixkey: ${{ env.CACHE_MIXKEY }}
+        mixkey: ${{ env.CACHE_MIXKEY }}-${{ matrix.fragment }}
         skip_saving: ${{ env.SKIP_CACHE_SAVE == 'true' }}
 
     - name: SSH connection to Actions
@@ -470,7 +475,7 @@ jobs:
           fi
         }
         if [[ "$fpkg" && ! "$during" ]]; then
-          for ipk in $(ls kiddin9.b | grep -E "$fpkg" || true); do
+          for ipk in $(ls kiddin9.b | grep -E "$fpkg" | grep -E "^[${{ matrix.fragment }}]" || true); do
             comp
           done
         else
@@ -522,7 +527,7 @@ jobs:
             '
           )
 
-          for ipk in $(ls kiddin9.b | grep -E "$fpkg" || true); do
+          for ipk in $(ls kiddin9.b | grep -E "$fpkg" | grep -E "^[${{ matrix.fragment }}]" || true); do
             gitdate="${pkg_ts[$ipk]}"
             if [[ -n "$gitdate" && $ipk != luci-base && ! $ipk =~ ^luci-mod-(network|status|system)$ ]]; then
               echo "$(( (now - gitdate) / 3600 ))" || true
@@ -598,7 +603,7 @@ jobs:
           echo "自建 OWAI 包源 - ${{matrix.target}}"
           echo ""
           echo "- 构建时间: ${{ env.date2 }}"
-          echo "- 包数量: $COUNT"
+          echo "- 包数量: $COUNT (分片 ${{ matrix.fragment }})"
           echo "- SDK: ${{ env.REPO_BRANCH }} (官方 25.12-SNAPSHOT)"
           echo "- 用法: 下载 packages-${{matrix.target}}.tar.gz，解压后把该目录作为 opkg 源"
         } > release.txt
@@ -615,3 +620,39 @@ jobs:
           ${{ env.FRESH_PKGDIR }}/Packages.gz
           ${{ env.FRESH_PKGDIR }}/*.ipk
           openwrt/error*.log
+
+  # Wait for all shards, then rebuild one feed index covering every ipk the
+  # release now holds (each shard only produced its own letter-range ipks).
+  index:
+    name: Merge feed index (all shards)
+    needs: build
+    if: ${{ always() && (github.event.repository.owner.id == github.event.sender.id || github.event.sender.id == '119362912') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@main
+
+      - name: Download all published ipk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p feeddir
+          gh release download "pkg-${{ needs.build.outputs.target }}" \
+            -R "$GITHUB_REPOSITORY" -p '*.ipk' -D feeddir --clobber
+          echo "merged ipk count: $(find feeddir -name '*.ipk' | wc -l)"
+
+      - name: Rebuild merged opkg index
+        run: |
+          set -euo pipefail
+          python3 gen_index.py feeddir feeddir
+          test -s feeddir/Packages.gz
+
+      - name: Publish merged index
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: pkg-${{ needs.build.outputs.target }}
+          overwrite_files: true
+          files: |
+            feeddir/Packages
+            feeddir/Packages.gz
