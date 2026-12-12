@@ -131,21 +131,21 @@ jobs:
         echo "Target: $TARGET | Branch: $REPO_BRANCH"
 
         case "$TARGET" in
-        mipsel_24kc)           TARGET_SUB="ramips/mt7621";    LIBC="musl" ;;
-        mips_24kc)             TARGET_SUB="ath79/nand";     LIBC="musl" ;;
-        x86_64)              TARGET_SUB="x86/64";         LIBC="musl" ;;
-        i386_pentium4)         TARGET_SUB="x86/generic";    LIBC="musl" ;;
-        aarch64_generic)         TARGET_SUB="rockchip/armv8";   LIBC="musl" ;;
-        arm_arm1176jzf-s_vfp)    TARGET_SUB="bcm27xx/bcm2708";  LIBC="musl_eabi" ;;
-        arm_cortex-a15_neon-vfpv4) TARGET_SUB="ipq806x/generic";  LIBC="musl_eabi" ;;
-        arm_cortex-a5_vfpv4)     TARGET_SUB="at91/sama5";     LIBC="musl_eabi" ;;
-        aarch64_cortex-a72)      TARGET_SUB="bcm27xx/bcm2711";  LIBC="musl" ;;
-        aarch64_cortex-a53)      TARGET_SUB="mediatek/filogic"; LIBC="musl" ;;
-        arm_cortex-a7_neon-vfpv4)  TARGET_SUB="ipq40xx/generic";  LIBC="musl_eabi" ;;
-        arm_cortex-a9)         TARGET_SUB="bcm53xx/generic";  LIBC="musl_eabi" ;;
-        arm_cortex-a9_vfpv3-d16)   TARGET_SUB="mvebu/cortexa9";   LIBC="musl_eabi" ;;
-        aarch64_cortex-a76)      TARGET_SUB="bcm27xx/bcm2712";  LIBC="musl" ;;
-        riscv64_generic)         TARGET_SUB="siflower/sf21";    LIBC="musl" ;;
+        mipsel_24kc)           TARGET_SUB="ramips/mt7621";    SDK_LIBC="musl" ;;
+        mips_24kc)             TARGET_SUB="ath79/nand";     SDK_LIBC="musl" ;;
+        x86_64)              TARGET_SUB="x86/64";         SDK_LIBC="musl" ;;
+        i386_pentium4)         TARGET_SUB="x86/generic";    SDK_LIBC="musl" ;;
+        aarch64_generic)         TARGET_SUB="rockchip/armv8";   SDK_LIBC="musl" ;;
+        arm_arm1176jzf-s_vfp)    TARGET_SUB="bcm27xx/bcm2708";  SDK_LIBC="musl_eabi" ;;
+        arm_cortex-a15_neon-vfpv4) TARGET_SUB="ipq806x/generic";  SDK_LIBC="musl_eabi" ;;
+        arm_cortex-a5_vfpv4)     TARGET_SUB="at91/sama5";     SDK_LIBC="musl_eabi" ;;
+        aarch64_cortex-a72)      TARGET_SUB="bcm27xx/bcm2711";  SDK_LIBC="musl" ;;
+        aarch64_cortex-a53)      TARGET_SUB="mediatek/filogic"; SDK_LIBC="musl" ;;
+        arm_cortex-a7_neon-vfpv4)  TARGET_SUB="ipq40xx/generic";  SDK_LIBC="musl_eabi" ;;
+        arm_cortex-a9)         TARGET_SUB="bcm53xx/generic";  SDK_LIBC="musl_eabi" ;;
+        arm_cortex-a9_vfpv3-d16)   TARGET_SUB="mvebu/cortexa9";   SDK_LIBC="musl_eabi" ;;
+        aarch64_cortex-a76)      TARGET_SUB="bcm27xx/bcm2712";  SDK_LIBC="musl" ;;
+        riscv64_generic)         TARGET_SUB="siflower/sf21";    SDK_LIBC="musl" ;;
         *)
           echo "::error::Unsupported target: $TARGET"
           exit 1
@@ -153,7 +153,7 @@ jobs:
         esac
 
         REL_DIR="releases/${REPO_BRANCH}/targets/${TARGET_SUB}"
-        DEFAULT_SDK_FILE="openwrt-sdk-${REPO_BRANCH}-${TARGET_SUB//\//-}_gcc-14.3.0_${LIBC}.Linux-x86_64.tar.zst"
+        DEFAULT_SDK_FILE="openwrt-sdk-${REPO_BRANCH}-${TARGET_SUB//\//-}_gcc-14.3.0_${SDK_LIBC}.Linux-x86_64.tar.zst"
 
         MIRRORS=(
         "https://downloads.openwrt.org"
@@ -179,13 +179,13 @@ jobs:
         echo "::warning::sha256sums unavailable on ${mirror}, trying next..."
         done
 
-        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$SDK_FILE" || echo "$LIBC")"
+        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$SDK_FILE" || echo "$SDK_LIBC")"
         SDK_CACHE_KEY=""
         [[ -n "$EXPECTED_SHA" ]] && SDK_CACHE_KEY="openwrt-sdk-${REPO_BRANCH}-${TARGET}-${EXPECTED_SHA}"
 
         {
         echo "REPO_BRANCH=${REPO_BRANCH}"
-        echo "LIBC=${LIBC}"
+        echo "SDK_LIBC=${SDK_LIBC}"
         echo "REL_DIR=${REL_DIR}"
         echo "DEFAULT_SDK_FILE=${DEFAULT_SDK_FILE}"
         echo "SDK_FILE=${SDK_FILE}"
@@ -319,7 +319,7 @@ jobs:
         exit 1
         fi
 
-        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$FINAL_SDK_FILE" || echo "$LIBC")"
+        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$FINAL_SDK_FILE" || echo "$SDK_LIBC")"
         {
         echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}"
         if [[ -n "$VERIFIED_SHA" ]]; then
@@ -431,6 +431,12 @@ jobs:
         #    libcurl consumer. Force brotli off.
         [ -f feeds/packages/net/curl/Makefile ] && \
           sed -i '/--without-libpsl \\/a\    --without-brotli \\' feeds/packages/net/curl/Makefile || true
+        # c2) the SDK cache carries build_dir across runs; the python3 host
+        #     build dir was poisoned by the LIBC=musl env leak (LIBC ends up
+        #     as a literal word on every link line), and the configure stamp
+        #     prevents regeneration - wipe the whole hostpkg build dir and
+        #     the configure caches (host tools rebuild in a few minutes)
+        rm -rf build_dir/hostpkg tmp/configure-cache
         if [[ " ${{ env.ACTION_STR }} " == *" nocache "* ]]; then
           sed -i '/^CONFIG_CCACHE=/d' .config
         elif [ -f feeds/packages/lang/rust/Makefile ] && ! grep -q 'build\.ccache' feeds/packages/lang/rust/Makefile; then
