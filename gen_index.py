@@ -187,6 +187,10 @@ def main():
     entries, dropped = dedupe(entries)
     if dropped:
         print("dedupe: dropped %d stale ipk from index: %s" % (len(dropped), ", ".join(dropped[:10])))
+        # Filenames of superseded versions; the release-prune step consumes
+        # this list to delete the stale assets (release caps at 1000 files).
+        with open(os.path.join(out_dir, "superseded.txt"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(dropped) + "\n")
 
     blocks = []
     for ctrl in entries:
