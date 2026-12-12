@@ -109,7 +109,7 @@ jobs:
       run: |
         sudo -E apt-get -qq update
         sudo -E apt-get -qq install build-essential libncurses-dev zlib1g-dev gawk git \
-        gettext libssl-dev xsltproc rsync wget unzip \
+        gettext libssl-dev xsltproc rsync wget unzip libxml2-utils \
         llvm python3-pyelftools libpython3-dev aria2 jq qemu-utils rename \
         libelf-dev libgmp3-dev libmpc-dev libfuse-dev bc autopoint upx dwarves ccache zstd
         sudo -E apt-get -qq autoremove --purge
