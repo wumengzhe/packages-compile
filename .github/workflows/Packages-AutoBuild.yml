@@ -646,7 +646,8 @@ jobs:
           ${{ env.FRESH_PKGDIR }}/Packages
           ${{ env.FRESH_PKGDIR }}/Packages.gz
           ${{ env.FRESH_PKGDIR }}/*.ipk
-          openwrt/error*.log
+        # error logs deliberately NOT published: the release has a hard
+        # 1000-asset cap, and ~50 error_*.log per run starve ipk slots
 
   # Wait for all shards, then rebuild one feed index covering every ipk the
   # release now holds (each shard only produced its own letter-range ipks).
@@ -674,6 +675,34 @@ jobs:
           set -euo pipefail
           python3 gen_index.py feeddir feeddir
           test -s feeddir/Packages.gz
+
+      - name: Prune superseded ipk assets from Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="pkg-${{ needs.build.outputs.target }}"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --paginate \
+            --jq '.assets[] | "\(.name)\t\(.id)"' > /tmp/assets.tsv
+          total="$(wc -l < /tmp/assets.tsv)"
+          echo "release assets total: $total"
+          if [ "$total" -gt 950 ]; then
+            echo "::warning::release assets=$total, approaching the hard 1000 cap"
+          fi
+          if [ ! -s feeddir/superseded.txt ]; then
+            echo "nothing superseded, nothing to prune"
+            exit 0
+          fi
+          removed=0
+          while IFS= read -r fname; do
+            [ -n "$fname" ] || continue
+            aid="$(awk -F'\t' -v n="$fname" '$1 == n {print $2; exit}' /tmp/assets.tsv)"
+            if [ -n "$aid" ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$aid" \
+                && removed=$((removed+1)) || echo "WARN prune failed: $fname"
+            fi
+          done < feeddir/superseded.txt
+          echo "pruned $removed superseded assets"
 
       - name: Publish merged index
         uses: softprops/action-gh-release@v2
