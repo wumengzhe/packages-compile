@@ -404,6 +404,33 @@ jobs:
         fi
         cp -Rf ./diy/* ./ || true
         sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' feeds/packages/lang/rust/Makefile
+        # --- fork fixes: 2026-12-11 error-log triage (48 failing pkgs) ---
+        # a) purge corrupt downloads before compiling: PKG_HASH is globally
+        #    "skip", so a poisoned dl entry is trusted forever; keep only
+        #    well-formed archives (bad ones get re-downloaded)
+        for f in dl/*.tar.gz dl/*.tgz; do
+          [ -f "$f" ] || continue
+          head -c2 "$f" | grep -q $'\x1f\x8b' || { echo "purge corrupt: $f"; rm -f "$f"; }
+        done
+        for f in dl/*.tar.xz; do
+          [ -f "$f" ] || continue
+          head -c6 "$f" | grep -q $'\xfd7zXZ' || { echo "purge corrupt: $f"; rm -f "$f"; }
+        done
+        for f in dl/*.tar.zst dl/*.zst; do
+          [ -f "$f" ] || continue
+          head -c4 "$f" | grep -q $'\x28\xb5\x2f\xfd' || { echo "purge corrupt: $f"; rm -f "$f"; }
+        done
+        # b) python3 host: CPython PGO (--enable-optimizations) runs profile-gen
+        #    which crashes on runners and cascades to every python3/host
+        #    consumer (trojan node qbittorrent supervisor natter ykdl ...).
+        #    Drop the option from both target and host CONFIGURE_ARGS.
+        [ -f feeds/packages/lang/python/python3/Makefile ] && \
+          sed -i '/^\t--enable-optimizations \\$/d' feeds/packages/lang/python/python3/Makefile || true
+        # c) curl auto-detects brotli (no --without-brotli, no DEPENDS entry),
+        #    so libcurl4 ipks fail the dependency check and take down every
+        #    libcurl consumer. Force brotli off.
+        [ -f feeds/packages/net/curl/Makefile ] && \
+          sed -i '/--without-libpsl \\/a\    --without-brotli \\' feeds/packages/net/curl/Makefile || true
         if [[ " ${{ env.ACTION_STR }} " == *" nocache "* ]]; then
           sed -i '/^CONFIG_CCACHE=/d' .config
         elif [ -f feeds/packages/lang/rust/Makefile ] && ! grep -q 'build\.ccache' feeds/packages/lang/rust/Makefile; then
