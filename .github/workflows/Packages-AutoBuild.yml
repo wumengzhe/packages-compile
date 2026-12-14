@@ -641,6 +641,65 @@ jobs:
           echo "- 用法: 下载 packages-${{matrix.target}}.tar.gz，解压后把该目录作为 opkg 源"
         } > release.txt
 
+    # Release has a hard 1000-asset cap. Shards publish in parallel with
+    # overwrite_files:true, which only replaces *identical* filenames - a
+    # bumped PKG_RELEASE produces a NEW filename, so uploads are net-adds.
+    # The old index job's prune runs AFTER all shards publish (too late):
+    # parallel uploads briefly exceed 1000 and get 422. Pre-prune stale
+    # versions here, right before this shard uploads. Shards cover disjoint
+    # first-letter ranges, so a shard only ever replaces its own letter-range
+    # packages - no cross-shard races. 404s are ignored (another actor may
+    # have removed the asset first).
+    - name: Pre-prune stale ipk versions before publish (1000-cap guard)
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        export TAG="pkg-${{matrix.target}}"
+        export PKGDIR="${{ env.FRESH_PKGDIR }}"
+
+        # Map every new ipk filename to its package name + version; keep only
+        # packages whose version actually changed or that are brand new.
+        # gh api streams and retries - avoid raw urllib on the ~1.7MB asset list
+        gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --paginate \
+          --jq '.assets[] | "\(.name)\t\(.id)"' > /tmp/release_assets.tsv
+
+        python3 - <<'PY' > /tmp/stale_names.txt
+        import os, re
+        d = os.environ["PKGDIR"]
+        def vkey(v):
+            # (type-tag, value) pairs so mixed str/int positions never raise
+            return tuple(
+                (1, int(t)) if t.isdigit() else (0, t)
+                for t in re.split(r"[^0-9A-Za-z]+", v or "")
+            )
+        # ipk filename: name_version_arch.ipk (name never contains '_')
+        new = {}
+        for fn in os.listdir(d):
+            if not fn.endswith(".ipk"): continue
+            name, ver = fn[:-4].split("_", 1)[0], fn[:-4].split("_", 1)[1].rsplit("_", 1)[0]
+            cur = new.get(name)
+            if cur is None or vkey(ver) > vkey(cur): new[name] = ver
+        stale = []
+        with open("/tmp/release_assets.tsv", encoding="utf-8") as f:
+            for line in f:
+                fn, _, aid = line.rstrip("\n").partition("\t")
+                if not fn.endswith(".ipk") or not aid: continue
+                name, ver = fn[:-4].split("_", 1)[0], fn[:-4].split("_", 1)[1].rsplit("_", 1)[0]
+                if name in new and ver != new[name] and vkey(ver) < vkey(new[name]):
+                    stale.append(f"{fn}\t{aid}")
+        print("\n".join(stale))
+        PY
+
+        removed=0
+        while IFS=$'\t' read -r fname aid; do
+          [ -n "$fname" ] || continue
+          if gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$aid" >/dev/null 2>&1; then
+            removed=$((removed+1))
+          fi
+        done < /tmp/stale_names.txt
+        echo "pre-pruned $removed stale ipk assets before upload"
+
     - name: Publish single-arch feed to fixed Release
       uses: softprops/action-gh-release@v2
       with:
