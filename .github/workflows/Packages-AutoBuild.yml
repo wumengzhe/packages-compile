@@ -26,6 +26,9 @@ on:
   # schedule:
   #   - cron: 0 1 */1 * *
 
+permissions:
+  contents: write
+
 env:
   PPPOE_USERNAME: ${{ secrets.PPPOE_USERNAME }}
   PPPOE_PASSWD: ${{ secrets.PPPOE_PASSWD }}
@@ -658,46 +661,105 @@ jobs:
         export TAG="pkg-${{matrix.target}}"
         export PKGDIR="${{ env.FRESH_PKGDIR }}"
 
-        # Map every new ipk filename to its package name + version; keep only
-        # packages whose version actually changed or that are brand new.
-        # gh api streams and retries - avoid raw urllib on the ~1.7MB asset list
-        gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --paginate \
-          --jq '.assets[] | "\(.name)\t\(.id)"' > /tmp/release_assets.tsv
+        # Fetch current release assets. A failure here must NOT block the
+        # publish below - running without the guard is still better than
+        # publishing nothing at all.
+        if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --paginate \
+             --jq '.assets[] | "\(.name)\t\(.id)"' > /tmp/release_assets.tsv; then
+          echo "::warning::pre-prune: cannot list release assets; skipping guard"
+          exit 0
+        fi
 
-        python3 - <<'PY' > /tmp/stale_names.txt
+        total="$(wc -l < /tmp/release_assets.tsv)"
+        echo "release assets: $total / 1000"
+        # Deleting an old asset is destructive if the follow-up upload fails,
+        # so only do it when genuinely close to the hard 1000-asset cap. The
+        # index job already warns at 950; use the same threshold here.
+        if [ "$total" -le 950 ]; then
+          echo "below 950 threshold, skip pre-prune"
+          exit 0
+        fi
+
+        # Read exact Package/Version from the opkg index built in the previous
+        # step. Parsing ipk filenames is ambiguous: BOTH package names and
+        # arch names contain underscores (wwand-datapath-rmnet_nss_mhi vs
+        # aarch64_cortex-a53), which corrupts name and version alike.
+        if ! python3 - <<'PY' > /tmp/stale_names.tsv
         import os, re
         d = os.environ["PKGDIR"]
+
         def vkey(v):
-            # (type-tag, value) pairs so mixed str/int positions never raise
+            # (type-tag, value) pairs: mixed str/int positions never raise.
             return tuple(
                 (1, int(t)) if t.isdigit() else (0, t)
                 for t in re.split(r"[^0-9A-Za-z]+", v or "")
             )
-        # ipk filename: name_version_arch.ipk (name never contains '_')
+
         new = {}
-        for fn in os.listdir(d):
-            if not fn.endswith(".ipk"): continue
-            name, ver = fn[:-4].split("_", 1)[0], fn[:-4].split("_", 1)[1].rsplit("_", 1)[0]
-            cur = new.get(name)
-            if cur is None or vkey(ver) > vkey(cur): new[name] = ver
+        def flush(cur):
+            pkg, ver = cur.get("Package"), cur.get("Version")
+            if pkg and ver and (pkg not in new or vkey(ver) > vkey(new[pkg])):
+                new[pkg] = ver
+
+        cur = {}
+        idx = os.path.join(d, "Packages")
+        with open(idx, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.rstrip("\r\n")
+                if not line.strip():
+                    flush(cur); cur = {}
+                    continue
+                key, sep, val = line.partition(":")
+                if sep:
+                    cur[key.strip()] = val.strip()
+        flush(cur)
+        if not new:
+            raise SystemExit("no Package entries in %s" % idx)
+
+        # Match the LONGEST known package name as a filename prefix, then take
+        # the first token after it as the version. Requiring a digit start
+        # stops a variant suffix (the "mhi" in wwand-datapath-rmnet_nss_mhi)
+        # from being read as a version of the shorter package "nss".
+        names = sorted(new, key=len, reverse=True)
         stale = []
         with open("/tmp/release_assets.tsv", encoding="utf-8") as f:
             for line in f:
                 fn, _, aid = line.rstrip("\n").partition("\t")
-                if not fn.endswith(".ipk") or not aid: continue
-                name, ver = fn[:-4].split("_", 1)[0], fn[:-4].split("_", 1)[1].rsplit("_", 1)[0]
-                if name in new and ver != new[name] and vkey(ver) < vkey(new[name]):
-                    stale.append(f"{fn}\t{aid}")
+                if not fn.endswith(".ipk") or not aid:
+                    continue
+                base = fn[:-4]
+                hit = None
+                for nm in names:
+                    pre = nm + "_"
+                    if base.startswith(pre):
+                        cand = base[len(pre):].split("_", 1)[0]
+                        if cand[:1].isdigit():
+                            hit = (nm, cand)
+                        break
+                if not hit:
+                    continue
+                nm, ver = hit
+                if ver != new[nm] and vkey(ver) < vkey(new[nm]):
+                    stale.append(fn + "\t" + aid)
         print("\n".join(stale))
         PY
+        then
+          echo "::warning::pre-prune: cannot compute stale list; skipping guard"
+          exit 0
+        fi
 
         removed=0
         while IFS=$'\t' read -r fname aid; do
           [ -n "$fname" ] || continue
-          if gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$aid" >/dev/null 2>&1; then
+          if err=$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$aid" 2>&1 >/dev/null); then
             removed=$((removed+1))
+          else
+            case "$err" in
+              *404*|*"Not Found"*) : ;;  # already gone (race), harmless
+              *) echo "::warning::pre-prune delete failed for $fname: $err" ;;
+            esac
           fi
-        done < /tmp/stale_names.txt
+        done < /tmp/stale_names.tsv
         echo "pre-pruned $removed stale ipk assets before upload"
 
     - name: Publish single-arch feed to fixed Release
