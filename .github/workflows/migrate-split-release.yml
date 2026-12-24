@@ -1,0 +1,64 @@
+# One-off migration: split the 1000-asset Release pkg-aarch64_cortex-a53
+# into 4 per-shard Releases (a-f / g-l / m-r / s-z), each with its own
+# Packages + Packages.gz index. The old Release is left untouched for rollback.
+name: Migrate split releases (one-off)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download current 999 ipk from old Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p old
+          gh release download pkg-aarch64_cortex-a53 -R "$GITHUB_REPOSITORY" -p '*.ipk' -D old --clobber
+          echo "downloaded ipk: $(find old -name '*.ipk' | wc -l)"
+
+      - name: Split into 4 shards and rebuild per-shard index
+        run: |
+          set -euo pipefail
+          for frag in a-f g-l m-r s-z; do mkdir -p "split/$frag"; done
+          for f in old/*.ipk; do
+            b="$(basename "$f")"
+            c="${b:0:1}"
+            case "${c,,}" in
+              [a-f]) frag="a-f" ;;
+              [g-l]) frag="g-l" ;;
+              [m-r]) frag="m-r" ;;
+              [s-z]) frag="s-z" ;;
+              *) echo "UNMATCHED $b"; exit 1 ;;
+            esac
+            mv "$f" "split/$frag/"
+          done
+          for frag in a-f g-l m-r s-z; do
+            python3 gen_index.py "split/$frag" "split/$frag"
+            test -s "split/$frag/Packages.gz"
+            echo "$frag: $(find "split/$frag" -name '*.ipk' | wc -l) ipk"
+          done
+
+      - name: Create 4 shard Releases and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for frag in a-f g-l m-r s-z; do
+            TAG="pkg-aarch64_cortex-a53-$frag"
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+              --title "$TAG (自建 OWAI 包源)" \
+              --notes "由 pkg-aarch64_cortex-a53 拆分迁移而来；分片 $frag，独立 Packages 索引。设备 customfeeds.conf 添加 src/gz owai_$frag https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" || true
+            gh release upload "$TAG" \
+              "split/$frag/Packages" "split/$frag/Packages.gz" split/$frag/*.ipk \
+              -R "$GITHUB_REPOSITORY" --clobber
+            echo "uploaded $TAG: $(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --paginate --jq '.assets | length') assets"
+          done
