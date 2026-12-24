@@ -1,5 +1,7 @@
 # One-off: patch the final 6 ipk missing from the s-z shard Release
 # (initial migration hit GitHub installation upload rate limit).
+# Uses direct browser_download_url + direct upload API to avoid gh's
+# release-lookup API while the installation is rate-limited.
 name: Patch s-z shard tail (one-off)
 
 on:
@@ -12,9 +14,7 @@ jobs:
   patch:
     runs-on: ubuntu-latest
     steps:
-      - name: Download 6 missing ipk from old Release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Download 6 missing ipk via direct URL
         run: |
           set -euo pipefail
           mkdir -p patch
@@ -25,18 +25,26 @@ jobs:
             'xray-plugin_1.8.24-r4_aarch64_cortex-a53.ipk' \
             'xunyou_2.0.8.9-r1_aarch64_cortex-a53.ipk' \
             'ympd_1.2.3-r1_aarch64_cortex-a53.ipk'; do
-            gh release download pkg-aarch64_cortex-a53 -R "$GITHUB_REPOSITORY" \
-              -p "$n" -D patch --clobber
-            echo "downloaded $n"
+            curl -fsSL --retry 3 --retry-delay 2 \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/pkg-aarch64_cortex-a53/$n" \
+              -o "patch/$n"
+            echo "downloaded $n ($(stat -c%s "patch/$n") bytes)"
           done
           echo "total: $(find patch -name '*.ipk' | wc -l)"
 
-      - name: Upload to s-z shard Release
+      - name: Upload 6 ipk directly to s-z Release (id 495727719)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release upload pkg-aarch64_cortex-a53-s-z \
-            patch/*.ipk -R "$GITHUB_REPOSITORY" --clobber
-          echo "s-z assets: $(gh api "repos/$GITHUB_REPOSITORY/releases/tags/pkg-aarch64_cortex-a53-s-z" \
-            --paginate --jq '.assets | length')"
+          for f in patch/*.ipk; do
+            n="$(basename "$f")"
+            curl -fsSL -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$f" \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/495727719/assets?name=$n" \
+              > /dev/null
+            echo "uploaded $n"
+          done
