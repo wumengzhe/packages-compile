@@ -1,6 +1,8 @@
 # One-off migration: split the 1000-asset Release pkg-aarch64_cortex-a53
 # into 4 per-shard Releases (a-f / g-l / m-r / s-z), each with its own
-# Packages + Packages.gz index. The old Release is left untouched for rollback.
+# Packages + Packages.gz index. Idempotent: skips assets already present,
+# so it can be re-run safely after an API rate-limit interruption.
+# The old Release is left untouched for rollback.
 name: Migrate split releases (one-off)
 
 on:
@@ -47,7 +49,7 @@ jobs:
             echo "$frag: $(find "split/$frag" -name '*.ipk' | wc -l) ipk"
           done
 
-      - name: Create 4 shard Releases and upload assets
+      - name: Create 4 shard Releases and upload missing assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -57,8 +59,22 @@ jobs:
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
               --title "$TAG (自建 OWAI 包源)" \
               --notes "由 pkg-aarch64_cortex-a53 拆分迁移而来；分片 $frag，独立 Packages 索引。设备 customfeeds.conf 添加 src/gz owai_$frag https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" || true
-            gh release upload "$TAG" \
-              "split/$frag/Packages" "split/$frag/Packages.gz" split/$frag/*.ipk \
-              -R "$GITHUB_REPOSITORY" --clobber
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --paginate \
+              --jq '.assets[].name' > "/tmp/have_$frag.txt"
+            : > "/tmp/missing_$frag.txt"
+            # index files first, then only ipk not already present
+            for idx in Packages Packages.gz; do
+              grep -qx "$idx" "/tmp/have_$frag.txt" || echo "$idx" >> "/tmp/missing_$frag.txt"
+            done
+            for f in "split/$frag"/*.ipk; do
+              b="$(basename "$f")"
+              grep -qx "$b" "/tmp/have_$frag.txt" || echo "$f" >> "/tmp/missing_$frag.txt"
+            done
+            n="$(wc -l < "/tmp/missing_$frag.txt")"
+            echo "$TAG: missing $n assets (have $(wc -l < "/tmp/have_$frag.txt"))"
+            if [ "$n" -gt 0 ]; then
+              xargs -a "/tmp/missing_$frag.txt" -d '\n' gh release upload "$TAG" \
+                -R "$GITHUB_REPOSITORY" --clobber
+            fi
             echo "uploaded $TAG: $(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --paginate --jq '.assets | length') assets"
           done
