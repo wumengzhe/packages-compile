@@ -1,0 +1,42 @@
+# One-off: patch the final 6 ipk missing from the s-z shard Release
+# (initial migration hit GitHub installation upload rate limit).
+name: Patch s-z shard tail (one-off)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download 6 missing ipk from old Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p patch
+          for n in \
+            'wwand_1.10.0_pre69-r121_aarch64_cortex-a53.ipk' \
+            'xkcptun_2026.12.04.a1de0796-r19_aarch64_cortex-a53.ipk' \
+            'xray-core_26.11.9-r36_aarch64_cortex-a53.ipk' \
+            'xray-plugin_1.8.24-r4_aarch64_cortex-a53.ipk' \
+            'xunyou_2.0.8.9-r1_aarch64_cortex-a53.ipk' \
+            'ympd_1.2.3-r1_aarch64_cortex-a53.ipk'; do
+            gh release download pkg-aarch64_cortex-a53 -R "$GITHUB_REPOSITORY" \
+              -p "$n" -D patch --clobber
+            echo "downloaded $n"
+          done
+          echo "total: $(find patch -name '*.ipk' | wc -l)"
+
+      - name: Upload to s-z shard Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload pkg-aarch64_cortex-a53-s-z \
+            patch/*.ipk -R "$GITHUB_REPOSITORY" --clobber
+          echo "s-z assets: $(gh api "repos/$GITHUB_REPOSITORY/releases/tags/pkg-aarch64_cortex-a53-s-z" \
+            --paginate --jq '.assets | length')"
