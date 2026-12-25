@@ -777,12 +777,16 @@ jobs:
         # error logs deliberately NOT published: the release has a hard
         # 1000-asset cap, and ~50 error_*.log per run starve ipk slots
 
-  # Each shard now owns its own Release tag and publishes its own Packages /
-  # Packages.gz. opkg merges multiple src/gz feeds and resolves cross-shard
-  # dependencies globally, so no merged single-Release index is needed.
-  # This job only verifies that every shard tag has a consistent index.
+  # Each shard owns its own Release tag. The build job only publishes the
+  # ipks it compiled this round, together with an index covering ONLY those
+  # files - so after publishing, every shard's Packages index MUST be
+  # rebuilt from all ipk assets the shard tag holds (per-shard version of
+  # the old single-Release "Merge feed index" job). This job also prunes
+  # superseded same-package older versions and warns near the 1000 cap.
+  # opkg merges multiple src/gz feeds and resolves cross-shard dependencies
+  # globally, so no merged single-Release index is needed.
   index:
-    name: Verify shard feeds
+    name: Rebuild shard feed indexes
     needs: build
     if: ${{ always() && (github.event.repository.owner.id == github.event.sender.id || github.event.sender.id == '119362912') }}
     runs-on: ubuntu-latest
@@ -791,7 +795,10 @@ jobs:
       matrix:
         fragment: ["a-f", "g-l", "m-r", "s-z"]
     steps:
-      - name: Verify shard tag index
+      - name: Checkout
+        uses: actions/checkout@main
+
+      - name: Download all ipk of this shard
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ needs.build.outputs.target }}
@@ -799,26 +806,60 @@ jobs:
         run: |
           set -euo pipefail
           export TAG="pkg-${TARGET}-${FRAGMENT}"
-          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --paginate \
-               --jq '.assets[].name' > /tmp/asset_names.txt; then
-            echo "::warning::tag $TAG not found yet, skipping verify"
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" >/dev/null 2>&1; then
+            echo "::warning::tag $TAG not found yet, skipping rebuild"
             exit 0
           fi
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "Packages" -D /tmp --clobber
-          python3 - <<'PY'
-          import os
-          names = set(l.strip() for l in open("/tmp/asset_names.txt", encoding="utf-8") if l.strip())
-          ipk = set(n for n in names if n.endswith(".ipk"))
-          idx = set()
-          for line in open("/tmp/Packages", encoding="utf-8", errors="replace"):
-              if line.startswith("Filename:"):
-                  idx.add(line.split(":", 1)[1].strip())
-          print(f"{os.environ['TAG']}: assets={len(names)} ipk={len(ipk)} index={len(idx)}")
-          missing = sorted(idx - ipk)
-          stale = sorted(ipk - idx)
-          if missing or stale:
-              print("::warning::index mismatch: missing_in_release=", missing[:10],
-                    "stale_in_release=", stale[:10])
-          else:
-              print("index consistent")
-          PY
+          mkdir -p feeddir
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*.ipk' -D feeddir --clobber
+          echo "$TAG ipk count: $(find feeddir -name '*.ipk' | wc -l)"
+          echo "SHARD_TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Rebuild opkg index
+        if: env.SHARD_TAG != ''
+        run: |
+          set -euo pipefail
+          python3 gen_index.py feeddir feeddir
+          test -s feeddir/Packages.gz
+          echo "index entries: $(grep -c '^Package:' feeddir/Packages)"
+
+      - name: Prune superseded ipk assets from Release
+        if: env.SHARD_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$SHARD_TAG" --paginate \
+            --jq '.assets[] | "\(.name)\t\(.id)"' > /tmp/assets.tsv
+          total="$(wc -l < /tmp/assets.tsv)"
+          echo "release assets: $total / 1000"
+          if [ "$total" -gt 950 ]; then
+            echo "::warning::shard assets=$total, approaching the hard 1000 cap"
+          fi
+          if [ ! -s feeddir/superseded.txt ]; then
+            echo "nothing superseded, nothing to prune"
+            exit 0
+          fi
+          removed=0
+          while IFS= read -r fname; do
+            [ -n "$fname" ] || continue
+            aid="$(awk -F'\t' -v n="$fname" '$1 == n {print $2; exit}' /tmp/assets.tsv)"
+            if [ -n "$aid" ]; then
+              if gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$aid" >/dev/null 2>&1; then
+                removed=$((removed+1))
+              else
+                echo "::warning::prune failed for $fname (may already be gone)"
+              fi
+            fi
+          done < feeddir/superseded.txt
+          echo "pruned $removed superseded assets"
+
+      - name: Publish rebuilt index
+        if: env.SHARD_TAG != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.SHARD_TAG }}
+          overwrite_files: true
+          files: |
+            feeddir/Packages
+            feeddir/Packages.gz
