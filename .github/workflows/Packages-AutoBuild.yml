@@ -798,7 +798,7 @@ jobs:
           FRAGMENT: ${{ matrix.fragment }}
         run: |
           set -euo pipefail
-          TAG="pkg-${TARGET}-${FRAGMENT}"
+          export TAG="pkg-${TARGET}-${FRAGMENT}"
           if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --paginate \
                --jq '.assets[].name' > /tmp/asset_names.txt; then
             echo "::warning::tag $TAG not found yet, skipping verify"
