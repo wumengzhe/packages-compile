@@ -170,7 +170,7 @@ jobs:
         PREFERRED_MIRROR=""
 
         for mirror in "${MIRRORS[@]}"; do
-        SUMS="$(curl -fsSL --connect-timeout 4 --max-time 6 "${mirror}/${REL_DIR}/sha256sums" 2>/dev/null || true)"
+        SUMS="$(curl -fsSL --connect-timeout 8 --max-time 30 "${mirror}/${REL_DIR}/sha256sums" 2>/dev/null || true)"
         SDK_LINE="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); print $1, $2; exit }' <<< "$SUMS")"
         if [[ -n "$SDK_LINE" ]]; then
           EXPECTED_SHA="${SDK_LINE%% *}"
@@ -272,7 +272,7 @@ jobs:
             CUR_SHA="$EXPECTED_SHA"
             CUR_FILE="$SDK_FILE"
           else
-            SUMS="$(curl -fsSL --connect-timeout 4 --max-time 6 "${BASE_URL}/sha256sums" 2>/dev/null || true)"
+            SUMS="$(curl -fsSL --connect-timeout 8 --max-time 30 "${BASE_URL}/sha256sums" 2>/dev/null || true)"
             SDK_LINE="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); print $1, $2; exit }' <<< "$SUMS")"
             if [[ -n "$SDK_LINE" ]]; then
             CUR_SHA="${SDK_LINE%% *}"
@@ -293,9 +293,9 @@ jobs:
           rm -f sdk.tar.zst.tmp
           if curl -fsSL --retry 0 \
             --connect-timeout 6 \
-            --speed-limit 2097152 \
-            --speed-time 8 \
-            --max-time 90 \
+            --speed-limit 524288 \
+            --speed-time 15 \
+            --max-time 600 \
             -w "Downloaded %{size_download} bytes in %{time_total}s (%{speed_download} B/s)\n" \
             -o sdk.tar.zst.tmp \
             "${BASE_URL}/${CUR_FILE}"; then
